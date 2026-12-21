@@ -2,6 +2,269 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
+<!--mjsync--><script>window.MJSYNC={"appkey": "majoodah-tahlil", "ls": ["mj_tahlil_v1"], "act": {"ls": "mj_tahlil_act"}, "ph": "TAH-XXXX-XXXX", "app": "tahlil", "api": "https://rsvp.majoodah.com/api/adaasync"};
+/* مجودة — مزامنة الأجهزة لمنتجات الأدوات (2026-12-22). يحقنه mjsync/sync_patch.py في <head> قبل سكربتات الأداة.
+   يعمل على مستوى التخزين فلا يحتاج يعرف كود الأداة: يراقب مفاتيح localStorage / قاعدة IndexedDB المحددة في window.MJSYNC،
+   ويرفعها لخادم مجودة (rsvp.majoodah.com/api/adaasync/<app>) بكود الشراء، ويسحب تعديلات الأجهزة الثانية ثم يعيد تحميل الصفحة.
+   الدمج ثلاثي (آخر نسخة متزامنة / هذا الجهاز / السحابة): الكائنات حقلًا حقلًا، والقوائم التي عناصرها لها id عنصرًا عنصرًا،
+   والصور (data:) تُرفع ملفات مستقلة mjb:img-<بصمة>. */
+(function () {
+  "use strict";
+  var C = window.MJSYNC; if (!C) return;
+  try { if (window.self !== window.top) return; } catch (e) { return; }
+  if (!window.indexedDB || !window.fetch || !window.crypto || !crypto.subtle) return;
+  var API = C.api + "/" + C.app, LSK = C.ls || [], IDB = C.idb || null, SKIP = (IDB && IDB.skip) || [];
+  var KEY = "mjsync:" + C.app, SY = { code: "", rev: 0, blobs: {}, busy: false, again: false, t: null, reloading: false, lastKey: 0, n: 0 };
+  var oSet = Storage.prototype.setItem, oRem = Storage.prototype.removeItem, oGet = Storage.prototype.getItem;
+  try { var sj = JSON.parse(oGet.call(localStorage, KEY) || "null"); if (sj && sj.code) { SY.code = sj.code; SY.rev = sj.rev || 0; } } catch (e) {}
+  function keep() { try { if (SY.code) oSet.call(localStorage, KEY, JSON.stringify({ code: SY.code, rev: SY.rev })); else oRem.call(localStorage, KEY); } catch (e) {} }
+
+  /* ---- مراقبة الكتابة ---- */
+  function dirty() { if (!SY.code || SY.reloading) return; clearTimeout(SY.t); SY.t = setTimeout(sync, 3000); }
+  Storage.prototype.setItem = function (k, v) {
+    if (this === window.localStorage && LSK.indexOf(k) >= 0) { if (SY.reloading) return; oSet.call(this, k, v); dirty(); return; }
+    return oSet.call(this, k, v);
+  };
+  Storage.prototype.removeItem = function (k) {
+    if (this === window.localStorage && LSK.indexOf(k) >= 0) { if (SY.reloading) return; oRem.call(this, k); dirty(); return; }
+    return oRem.call(this, k);
+  };
+  if (IDB) {
+    var P = IDBObjectStore.prototype, oPut = P.put, oDel = P.delete, oClr = P.clear;
+    var mine = function (st) { try { return st.transaction.db.name === IDB.db && st.name === IDB.store; } catch (e) { return false; } };
+    P.put = function () { if (mine(this)) dirty(); return oPut.apply(this, arguments); };
+    P.delete = function () { if (mine(this)) dirty(); return oDel.apply(this, arguments); };
+    P.clear = function () { if (mine(this)) dirty(); return oClr.apply(this, arguments); };
+  }
+  document.addEventListener("keydown", function () { SY.lastKey = Date.now(); }, true);
+  document.addEventListener("input", function () { SY.lastKey = Date.now(); }, true);
+
+  /* ---- أدوات ---- */
+  function sha(s) { return crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)).then(function (b) { return Array.prototype.map.call(new Uint8Array(b), function (x) { return ("0" + x.toString(16)).slice(-2); }).join(""); }); }
+  function isO(x) { return !!x && typeof x === "object" && !Array.isArray(x); }
+  function eq(a, b) {
+    if (a === b) return true;
+    if (Array.isArray(a)) { if (!Array.isArray(b) || a.length !== b.length) return false; for (var i = 0; i < a.length; i++) if (!eq(a[i], b[i])) return false; return true; }
+    if (isO(a) && isO(b)) { var ka = Object.keys(a), kb = Object.keys(b); if (ka.length !== kb.length) return false; for (var j = 0; j < ka.length; j++) if (!(ka[j] in b) || !eq(a[ka[j]], b[ka[j]])) return false; return true; }
+    return false;
+  }
+  function idA(a) { return Array.isArray(a) && a.length > 0 && a.every(function (e) { return isO(e) && (typeof e.id === "string" || typeof e.id === "number"); }); }
+  /* الدمج الثلاثي. pc = عند تعارض الطرفين على نفس القيمة: السحابة تفوز (أول ربط) وإلا هذا الجهاز */
+  function m3(b, l, c, pc) {
+    if (eq(l, c)) return l; if (eq(b, l)) return c; if (eq(b, c)) return l;
+    if (isO(l) && isO(c)) {
+      var o = {}, bb = isO(b) ? b : {}, ks = Object.keys(l).concat(Object.keys(c).filter(function (k) { return !(k in l); }));
+      ks.forEach(function (k) { var v = m3(bb[k], l[k], c[k], pc); if (v !== undefined) o[k] = v; });
+      return o;
+    }
+    if (Array.isArray(l) && Array.isArray(c)) {
+      /* قائمة: عناصرها لها id ← تُدمج عنصرًا عنصرًا؛ وإلا تُعامل كمجموعة (المضاف من الطرفين يبقى، والمحذوف من طرف يُحذف) */
+      var byId = (idA(l) || !l.length) && (idA(c) || !c.length) && (idA(l) || idA(c));
+      var key = function (e) { return byId ? String(e.id) : JSON.stringify(e); };
+      var map = function (a) { var m = {}; (Array.isArray(a) ? a : []).forEach(function (e) { if (!byId || (isO(e) && e.id != null)) m[key(e)] = e; }); return m; };
+      var bm = map(b), lm = map(l), cm = map(c), order = [];
+      c.forEach(function (e) { var k = key(e); if (order.indexOf(k) < 0) order.push(k); });
+      l.forEach(function (e, i) { var k = key(e); if (order.indexOf(k) >= 0) return; var prev = i ? key(l[i - 1]) : null, at = prev ? order.indexOf(prev) : -1; order.splice(at + 1, 0, k); });
+      var out = []; order.forEach(function (k) { var v = byId ? m3(bm[k], lm[k], cm[k], pc) : ((k in lm) && (k in cm) ? lm[k] : (k in bm) ? undefined : (k in lm ? lm[k] : cm[k])); if (v !== undefined) out.push(v); });
+      return out;
+    }
+    return pc ? c : l;
+  }
+  function collect(x, a) { if (typeof x === "string") { if (x.length > 1500 && x.slice(0, 5) === "data:") a.push(x); } else if (x && typeof x === "object") for (var k in x) collect(x[k], a); return a; }
+  function mapS(x, f) {
+    if (typeof x === "string") return f(x);
+    if (Array.isArray(x)) return x.map(function (y) { return mapS(y, f); });
+    if (x && typeof x === "object") { var o = {}; for (var k in x) o[k] = mapS(x[k], f); return o; }
+    return x;
+  }
+  var PID = new Map(), BYID = {};
+  function pidOf(d) { if (PID.has(d)) return Promise.resolve(PID.get(d)); return sha(d.slice(d.indexOf(",") + 1)).then(function (h) { var id = "img-" + h.slice(0, 32); PID.set(d, id); BYID[id] = d; return id; }); }
+  function api(path, o) {
+    o = o || {}; o.headers = Object.assign({ "X-Sync-Code": SY.code }, o.headers || {}); o.cache = "no-store";
+    return fetch(API + path, o).then(function (r) { if (!r.ok) { var e = new Error("http"); e.status = r.status; throw e; } return r; });
+  }
+
+  /* ---- لقطة التخزين ---- */
+  function openDB(create) {
+    return new Promise(function (ok, no) {
+      var r = indexedDB.open(IDB.db), fresh = false;
+      r.onupgradeneeded = function () { if (!create) { fresh = true; try { r.transaction.abort(); } catch (e) {} return; } if (!r.result.objectStoreNames.contains(IDB.store)) r.result.createObjectStore(IDB.store); };
+      r.onsuccess = function () { var db = r.result; if (!db.objectStoreNames.contains(IDB.store)) { db.close(); return ok(null); } ok(db); };
+      r.onerror = function () { fresh ? ok(null) : no(r.error); };
+      r.onblocked = function () { no(new Error("blocked")); };
+    });
+  }
+  function readIDB() {
+    if (!IDB) return Promise.resolve(null);
+    return openDB(false).then(function (db) {
+      if (!db) return {};
+      return new Promise(function (ok) {
+        var out = {}, tx = db.transaction(IDB.store, "readonly"), st = tx.objectStore(IDB.store);
+        st.openCursor().onsuccess = function (e) { var c = e.target.result; if (!c) return; var k = String(c.key); if (SKIP.indexOf(k) < 0 && !(c.value instanceof Blob)) out[k] = c.value; c.continue(); };
+        tx.oncomplete = function () { db.close(); ok(out); }; tx.onerror = function () { db.close(); ok(out); };
+      });
+    });
+  }
+  function snap() {
+    var ls = {}; LSK.forEach(function (k) { var v = oGet.call(localStorage, k); if (v == null) return; try { ls[k] = { j: 1, v: JSON.parse(v) }; } catch (e) { ls[k] = { j: 0, v: v }; } });
+    return readIDB().then(function (idb) { var s = { ls: ls }; if (idb) s.idb = idb; return s; });
+  }
+  function empty(s) { return !Object.keys(s.ls || {}).length && !Object.keys(s.idb || {}).length; }
+  function toCloud(s) { var ds = collect(s, []); return Promise.all(ds.map(pidOf)).then(function () { return mapS(s, function (x) { return PID.has(x) && x.length > 1500 ? "mjb:" + PID.get(x) : x; }); }); }
+  function fromCloud(cs) {
+    var refs = collect(cs, []), ids = [];
+    (function walk(x) { if (typeof x === "string") { if (x.slice(0, 4) === "mjb:" && ids.indexOf(x.slice(4)) < 0) ids.push(x.slice(4)); } else if (x && typeof x === "object") for (var k in x) walk(x[k]); })(cs);
+    return ids.reduce(function (p, id) {
+      return p.then(function () {
+        if (BYID[id]) return;
+        return api("/blob/" + id).then(function (r) { return r.blob(); }).then(function (b) { return new Promise(function (ok, no) { var f = new FileReader(); f.onload = function () { BYID[id] = f.result; PID.set(f.result, id); ok(); }; f.onerror = no; f.readAsDataURL(b); }); });
+      });
+    }, Promise.resolve()).then(function () { return mapS(cs, function (x) { return x.slice(0, 4) === "mjb:" && BYID[x.slice(4)] ? BYID[x.slice(4)] : x; }); });
+  }
+  function writeLocal(s, old) {
+    LSK.forEach(function (k) { var n = s.ls && s.ls[k]; if (!n) oRem.call(localStorage, k); else oSet.call(localStorage, k, n.j ? JSON.stringify(n.v) : n.v); });
+    if (!IDB) return Promise.resolve();
+    var nw = s.idb || {}, od = old.idb || {};
+    return openDB(true).then(function (db) {
+      if (!db) return;
+      return new Promise(function (ok, no) {
+        var tx = db.transaction(IDB.store, "readwrite"), st = tx.objectStore(IDB.store);
+        Object.keys(nw).forEach(function (k) { if (!eq(nw[k], od[k])) oPut.call(st, nw[k], k); });
+        Object.keys(od).forEach(function (k) { if (!(k in nw)) oDel.call(st, k); });
+        tx.oncomplete = function () { db.close(); ok(); }; tx.onerror = function () { db.close(); no(tx.error); };
+      });
+    });
+  }
+  /* آخر نسخة متزامنة (بصيغة السحابة) — في قاعدة مستقلة حتى لا تزاحم localStorage */
+  function baseDB() { return new Promise(function (ok) { var r = indexedDB.open("mjsync", 1); r.onupgradeneeded = function () { r.result.createObjectStore("base"); }; r.onsuccess = function () { ok(r.result); }; r.onerror = function () { ok(null); }; }); }
+  function getBase() { return baseDB().then(function (db) { if (!db) return null; return new Promise(function (ok) { var q = db.transaction("base").objectStore("base").get(C.app); q.onsuccess = function () { db.close(); ok(q.result || null); }; q.onerror = function () { db.close(); ok(null); }; }); }); }
+  function setBase(v) { return baseDB().then(function (db) { if (!db) return; return new Promise(function (ok) { var t = db.transaction("base", "readwrite"); v == null ? t.objectStore("base").delete(C.app) : t.objectStore("base").put(v, C.app); t.oncomplete = function () { db.close(); ok(); }; t.onerror = function () { db.close(); ok(); }; }); }); }
+  function setAct(h) {
+    if (!C.act) return Promise.resolve();
+    if (C.act.ls) { oSet.call(localStorage, C.act.ls, h); return Promise.resolve(); }
+    return openDB(true).then(function (db) { if (!db) return; return new Promise(function (ok) { var t = db.transaction(IDB.store, "readwrite"); oPut.call(t.objectStore(IDB.store), h, C.act.idb); t.oncomplete = function () { db.close(); ok(); }; t.onerror = function () { db.close(); ok(); }; }); });
+  }
+
+  /* ---- المزامنة ---- */
+  function typing() { var a = document.activeElement; return Date.now() - SY.lastKey < 8000 && a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.isContentEditable); }
+  function sync(mode) {
+    if (!SY.code || SY.reloading) return Promise.resolve();
+    if (SY.busy) { SY.again = true; return Promise.resolve(); }
+    if (typing() && !mode) { clearTimeout(SY.t); SY.t = setTimeout(sync, 5000); return Promise.resolve(); }
+    SY.busy = true; ui("busy");
+    var j, local, lc, base, merged;
+    return Promise.all([api("/state").then(function (r) { return r.json(); }), snap(), getBase()]).then(function (a) {
+      j = a[0]; local = a[1]; base = a[2]; SY.blobs = {}; (j.blobs || []).forEach(function (id) { SY.blobs[id] = 1; });
+      return toCloud(local);
+    }).then(function (x) {
+      lc = x; var cs = j.state && j.state.kind === "store" ? j.state.data : null, pc = false;
+      if (mode === "take" || (empty(local) && cs)) base = lc;          // خذ ملف السحابة كما هو
+      else if (mode === "merge" || !base) { base = undefined; pc = true; }                 // أول ربط: اجمع الاثنين
+      if (!cs) merged = lc;
+      else if (j.rev === SY.rev && base && eq(base, cs)) merged = lc;
+      else merged = m3(base, lc, cs, pc);
+      if (eq(merged, cs)) { SY.rev = j.rev; return setBase(merged); }
+      var need = collect(merged, []); (function walk(x) { if (typeof x === "string") { if (x.slice(0, 4) === "mjb:") need.push(x.slice(4)); } else if (x && typeof x === "object") for (var k in x) walk(x[k]); })(merged);
+      need = need.filter(function (id, i) { return typeof id === "string" && id.slice(0, 4) === "img-" && need.indexOf(id) === i && !SY.blobs[id] && BYID[id]; });
+      return need.reduce(function (p, id) {
+        return p.then(function () { return fetch(BYID[id]).then(function (r) { return r.blob(); }).then(function (b) { return api("/blob/" + id, { method: "PUT", headers: { "Content-Type": b.type || "image/jpeg" }, body: b }); }).then(function () { SY.blobs[id] = 1; }); });
+      }, Promise.resolve()).then(function () {
+        return fetch(API + "/state", { method: "POST", cache: "no-store", headers: { "X-Sync-Code": SY.code, "Content-Type": "application/json" }, body: JSON.stringify({ rev: j.rev, state: { kind: "store", v: 1, data: merged } }) });
+      }).then(function (r) {
+        if (r.status === 409) { var e = new Error("conflict"); e.status = 409; throw e; }
+        if (!r.ok) { var e2 = new Error("http"); e2.status = r.status; throw e2; }
+        return r.json().then(function (k) { SY.rev = k.rev; return setBase(merged); });
+      });
+    }).then(function () {
+      keep();
+      if (merged && !eq(merged, lc)) return fromCloud(merged).then(function (full) {
+        SY.reloading = true; return writeLocal(full, local).then(function () { try { sessionStorage.setItem(KEY + ":upd", "1"); } catch (e) {} location.reload(); });
+      });
+    }).then(function () {
+      SY.busy = false; SY.n = 0; SY.at = new Date(); if (!SY.reloading) ui("ok");
+      if (SY.again) { SY.again = false; dirty(); }
+    }).catch(function (e) {
+      SY.busy = false; SY.again = false; var st = e && e.status;
+      if (st === 409 && SY.n++ < 3) return sync(mode);
+      if (st === 401) ui("err", "الكود ما انقبل للمزامنة. تأكد إنه كود هذه الأداة نفسه اللي وصلك.");
+      else if (st === 413) ui("err", "امتلأت مساحة المزامنة لحسابك.");
+      else { ui("err", "تعذّر الاتصال — بياناتك محفوظة على هذا الجهاز، وبنحاول مرة ثانية تلقائيًا."); clearTimeout(SY.t); SY.t = setTimeout(sync, 30000); }
+    });
+  }
+
+  /* ---- الربط ---- */
+  function link(raw) {
+    var code = String(raw || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (code.length < 8) { msg("اكتب الكود كاملًا كما وصلك في رسالة الطلب.", "err"); return; }
+    msg("جارٍ التحقق…"); SY.code = code;
+    Promise.all([api("/state").then(function (r) { return r.json(); }), snap()]).then(function (a) {
+      var j = a[0], local = a[1], cs = j.state && j.state.kind === "store" ? j.state.data : null;
+      return sha(C.appkey + ":" + code).then(setAct).then(function () {
+        SY.rev = 0; keep(); return setBase(null);
+      }).then(function () {
+        if (cs && !empty(local)) { choose(); return; }
+        return go(cs ? "take" : "merge");
+      });
+    }).catch(function (e) {
+      SY.code = ""; keep();
+      msg(e && e.status === 401 ? "الكود غير صحيح لهذه الأداة. تأكد من كتابته كما وصلك." : "تعذّر الاتصال. تأكد من النت وجرّب مرة ثانية.", "err");
+    });
+  }
+  function go(mode) { msg("جارٍ نقل بياناتك…"); SY.rev = -1; return sync(mode).then(function () { if (!SY.reloading) { try { sessionStorage.setItem(KEY + ":upd", "linked"); } catch (e) {} SY.reloading = true; location.reload(); } }); }
+
+  /* ---- الواجهة ---- */
+  var T = { off: "مزامنة الأجهزة", ok: "متزامن", busy: "جارٍ المزامنة…", err: "المزامنة متوقفة" }, root, pill, panel;
+  function css() {
+    var s = document.createElement("style");
+    s.textContent = "#mjs-pill{position:fixed;left:14px;bottom:14px;z-index:2147482000;direction:rtl;display:flex;align-items:center;gap:7px;border:1px solid #cfe0df;background:#fff;color:#0b3d40;border-radius:99px;padding:8px 14px;font:600 13px/1.2 'IBM Plex Sans Arabic',Tahoma,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.12);cursor:pointer}" +
+      "#mjs-pill i{width:8px;height:8px;border-radius:50%;background:#9db3b2}#mjs-pill[data-s=ok] i{background:#1f8a4c}#mjs-pill[data-s=busy] i{background:#e1a23a}#mjs-pill[data-s=err] i{background:#c4513f}" +
+      "#mjs-bg{position:fixed;inset:0;z-index:2147482001;background:rgba(0,0,0,.45);display:grid;place-items:center;padding:16px}" +
+      "#mjs-box{direction:rtl;background:#fff;color:#0b3d40;border-radius:16px;max-width:460px;width:100%;padding:18px;font:15px/1.7 'IBM Plex Sans Arabic',Tahoma,sans-serif;box-shadow:0 20px 50px rgba(0,0,0,.25)}" +
+      "#mjs-box h3{margin:0 0 4px;font-size:18px}#mjs-box p{margin:0 0 10px;color:#4f6a6b;font-size:14px}" +
+      "#mjs-box input{width:100%;box-sizing:border-box;border:1px solid #cfe0df;border-radius:10px;padding:10px 12px;font:inherit;direction:ltr;text-align:left;margin-bottom:10px;background:#f5f9f8;color:#0b3d40}" +
+      "#mjs-box .r{display:flex;gap:8px;flex-wrap:wrap}#mjs-box button{border:1px solid #cfe0df;background:#fff;color:#0b3d40;border-radius:10px;padding:9px 14px;font:600 14px/1.2 inherit;font-family:inherit;cursor:pointer}" +
+      "#mjs-box button.p{background:#0a6d73;border-color:#0a6d73;color:#fff}#mjs-box button.d{color:#c4513f}#mjs-m{font-size:13.5px;margin-top:10px;min-height:1em}#mjs-m.err{color:#c4513f}#mjs-m.ok{color:#1f8a4c}" +
+      "@media print{#mjs-pill,#mjs-bg{display:none!important}}";
+    document.head.appendChild(s);
+  }
+  function ui(st, m) { SY.st = st; if (!pill) return; pill.dataset.s = st; pill.lastChild.textContent = T[st]; if (m) msg(m, st === "err" ? "err" : ""); }
+  function msg(t, cls) { var m = document.getElementById("mjs-m"); if (m) { m.textContent = t; m.className = cls || ""; } SY.lastMsg = [t, cls]; }
+  function hhmm(d) { return String(("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2)).replace(/\d/g, function (c) { return "٠١٢٣٤٥٦٧٨٩"[c]; }); }
+  function open(view) {
+    close(); panel = document.createElement("div"); panel.id = "mjs-bg";
+    var on = !!SY.code, h = '<div id="mjs-box" role="dialog" aria-modal="true" aria-label="مزامنة الأجهزة"><h3>مزامنة بياناتك بين أجهزتك</h3>';
+    if (view === "choose") h += '<p>هذا الجهاز فيه بيانات، وفيه ملف محفوظ من جهازك الثاني. وش تبي؟</p><div class="r"><button class="p" data-a="take">خذ الملف المحفوظ</button><button data-a="merge">ادمج الاثنين</button><button data-a="x">إلغاء</button></div><p style="margin-top:10px;font-size:13px">(خذ الملف المحفوظ) يستبدل ما على هذا الجهاز بملف جهازك الثاني.</p>';
+    else if (on) h += '<p>هذا الجهاز مربوط. أي تعديل هنا يوصل لأجهزتك الثانية تلقائيًا، ولو انقطع النت يُحفظ هنا ويُرسل لما يرجع.</p><div class="r"><button class="p" data-a="now">زامن الآن</button><button class="d" data-a="off">فك الربط</button><button data-a="x">إغلاق</button></div>';
+    else h += '<p>اكتب كود الشراء نفسه على الجوال والآيباد والكمبيوتر، وتنتقل بياناتك بينها تلقائيًا. الكود نفسه يفعّل الأداة على كل جهاز.</p><input id="mjs-c" placeholder="' + (C.ph || "XXX-XXXX-XXXX") + '" autocomplete="off"><div class="r"><button class="p" data-a="link">ربط هذا الجهاز</button><button data-a="x">إغلاق</button></div>';
+    h += '<div id="mjs-m"></div></div>'; panel.innerHTML = h; document.body.appendChild(panel);
+    if (SY.st === "ok" && SY.at && on && view !== "choose") msg("آخر مزامنة " + hhmm(SY.at), "ok"); else if (SY.lastMsg && SY.st === "err") msg(SY.lastMsg[0], "err");
+    var inp = document.getElementById("mjs-c"); if (inp) { setTimeout(function () { inp.focus(); }, 50); inp.addEventListener("keydown", function (e) { if (e.key === "Enter") link(inp.value); }); }
+    panel.addEventListener("click", function (e) {
+      var a = e.target.getAttribute && e.target.getAttribute("data-a");
+      if (e.target === panel || a === "x") { if (view === "choose") { SY.code = ""; keep(); } close(); }
+      if (a === "link") link(inp.value);
+      if (a === "now") sync("now").then(function () { if (SY.st === "ok") msg("آخر مزامنة " + hhmm(SY.at), "ok"); });
+      if (a === "take" || a === "merge") go(a);
+      if (a === "off" && confirm("فك ربط هذا الجهاز؟ بياناتك تبقى عليه، بس ما عاد تتزامن.")) { SY.code = ""; SY.rev = 0; keep(); setBase(null); ui("off"); close(); }
+    });
+  }
+  function choose() { open("choose"); }
+  function close() { if (panel) { panel.remove(); panel = null; } }
+  function boot() {
+    css(); pill = document.createElement("button"); pill.type = "button"; pill.id = "mjs-pill"; pill.innerHTML = "<i></i><span></span>";
+    pill.addEventListener("click", function () { open(); }); document.body.appendChild(pill); ui(SY.code ? "busy" : "off");
+    var upd = null; try { upd = sessionStorage.getItem(KEY + ":upd"); sessionStorage.removeItem(KEY + ":upd"); } catch (e) {}
+    if (upd) { var t = document.createElement("div"); t.textContent = upd === "linked" ? "تم ربط هذا الجهاز ✓ اكتب الكود نفسه على جهازك الثاني" : "وصلت تحديثات من جهازك الثاني ✓";
+      t.style.cssText = "position:fixed;left:50%;bottom:64px;transform:translateX(-50%);z-index:2147482002;background:#0b3d40;color:#fff;padding:10px 18px;border-radius:99px;font:600 14px/1.4 'IBM Plex Sans Arabic',Tahoma,sans-serif;direction:rtl;max-width:90vw;text-align:center";
+      document.body.appendChild(t); setTimeout(function () { t.remove(); }, 4500); }
+    if (SY.code) setTimeout(sync, 900);
+    document.addEventListener("visibilitychange", function () { if (!document.hidden && SY.code) sync(); });
+    setInterval(function () { if (SY.code && !document.hidden) sync(); }, 60000);
+  }
+  if (document.readyState === "complete") boot(); else window.addEventListener("load", boot);
+  window.__mjsync = { sync: sync, m3: m3 };
+})();
+</script><!--/mjsync-->
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="description" content="محلّل نتائج الاختبارات للمعلم: الصق درجات طلابك واحصل على المتوسط ونسبة النجاح وتوزيع التقديرات حسب لائحة تقويم الطالب، وتحليل كل سؤال ومهارة، وخطة علاجية جاهزة للطباعة — من مجودة.">
 <title>محلّل نتائج الاختبارات — مجودة</title>
